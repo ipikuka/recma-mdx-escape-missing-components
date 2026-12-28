@@ -110,6 +110,12 @@ Basically, **`recma-mdx-escape-missing-components`**;
 
 If the document has nothing but components, MDX writes `props.components || ({})` instead of `_components`; the plugin handles it as well.
 
+If a component is used with a dot like `<Tabs.Item />`, and `Tabs` is missing, the default value has the `Item` as well:
+
+`const {Tabs = Object.assign(() => null, {Item: _EmptyComponent})} = _components;`
+
+If `Tabs` is provided but it has no `Item`, MDX still throws an error, since it is most likely a typo.
+
 ## Options
 
 ```typescript

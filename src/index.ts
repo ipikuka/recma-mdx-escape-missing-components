@@ -1,5 +1,12 @@
 import type { Plugin } from "unified";
-import type { Identifier, Node, Program, VariableDeclaration } from "estree";
+import type {
+  Expression,
+  Identifier,
+  Literal,
+  Node,
+  Program,
+  VariableDeclaration,
+} from "estree";
 import { CONTINUE, EXIT, SKIP, visit } from "estree-util-visit";
 
 export type TestFunction = (componentName: string) => boolean | undefined | null;
@@ -50,6 +57,88 @@ function statementOfEmptyComponent(): VariableDeclaration {
 }
 
 /**
+ * the names after the dots, for example { Item: { Icon: {} } } for <Tabs.Item /> and <Tabs.Item.Icon />
+ */
+type Members = { [name: string]: Members };
+
+/**
+ * Finds the members of the components from the statements that MDX writes for them, for example
+ *
+ * if (!Tabs.Item) _missingMdxReference("Tabs.Item", true);
+ *
+ * @returns the members by the component name, for example { Tabs: { Item: {} } }
+ */
+function findMembers(tree: Node): Members {
+  const members: Members = {};
+
+  visit(tree, (node) => {
+    if (node.type !== "CallExpression") return;
+    if ((node.callee as Identifier).name !== "_missingMdxReference") return;
+
+    const reference = (node.arguments[0] as Literal).value as string; // like "Tabs.Item"
+
+    let current = members;
+
+    for (const name of reference.split(".")) {
+      current = current[name] ??= {};
+    }
+  });
+
+  return members;
+}
+
+/**
+ *
+ * "_EmptyComponent", or if the component has members
+ * "Object.assign(() => null, {Item: _EmptyComponent})"
+ *
+ * @returns an estree node for the expression above
+ *
+ */
+function expressionOfEmptyComponent(members: Members): Expression {
+  const names = Object.keys(members);
+
+  if (!names.length) return { type: "Identifier", name: "_EmptyComponent" };
+
+  return {
+    type: "CallExpression",
+    optional: false,
+    callee: {
+      type: "MemberExpression",
+      object: { type: "Identifier", name: "Object" },
+      property: { type: "Identifier", name: "assign" },
+      computed: false,
+      optional: false,
+    },
+    arguments: [
+      {
+        type: "ArrowFunctionExpression",
+        expression: true,
+        generator: false,
+        async: false,
+        params: [],
+        body: { type: "Literal", value: null },
+      },
+      {
+        type: "ObjectExpression",
+        properties: names.map((name) => ({
+          type: "Property",
+          kind: "init",
+          method: false,
+          shorthand: false,
+          computed: false,
+          // a name may have a dash, like <Tabs.my-item />
+          key: name.includes("-")
+            ? { type: "Literal", value: name }
+            : { type: "Identifier", name },
+          value: expressionOfEmptyComponent(members[name]),
+        })),
+      },
+    ],
+  };
+}
+
+/**
  * Checks if the declarator is a statement of the function "_createMdxContent" itself, which MDX writes;
  * not in a function in it or in another function, which the user writes
  */
@@ -89,6 +178,10 @@ function isInCreateMdxContent(ancestors: Node[]): boolean {
  * const { Component1 } = props.components || ({});
  * const { Component1 } = { ..._provideComponents(), ...props.components }; // with a provider
  *
+ * if a component is used with a member like <Tabs.Item />, the default value has that member as well,
+ *
+ * const { Tabs = Object.assign(() => null, {Item: _EmptyComponent}) } = _components;
+ *
  * [test]
  * if "undefined", all components pass the check
  * if "string", check if the component name matches with the string
@@ -122,6 +215,8 @@ const plugin: Plugin<[TestFunction?], Program> = (test) => {
       /* istanbul ignore next */
       return CONTINUE;
     });
+
+    const members = findMembers(tree);
 
     // adds default value for the components
     visit(tree, (node, _, __, ancestors) => {
@@ -166,10 +261,8 @@ const plugin: Plugin<[TestFunction?], Program> = (test) => {
                 type: "Identifier",
                 name: componentName,
               },
-              right: {
-                type: "Identifier",
-                name: "_EmptyComponent",
-              },
+              /* istanbul ignore next */ // MDX writes a statement for each component; keep for safety
+              right: expressionOfEmptyComponent(members[componentName] ?? {}),
             };
           }
         }
