@@ -108,6 +108,8 @@ Basically, **`recma-mdx-escape-missing-components`**;
 
 `const {Component1 = _EmptyComponent, Component2 = _EmptyComponent} = _components;`
 
+If the document has nothing but components, MDX writes `props.components || ({})` instead of `_components`; the plugin handles it as well.
+
 ## Options
 
 ```typescript

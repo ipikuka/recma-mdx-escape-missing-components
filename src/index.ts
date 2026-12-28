@@ -50,6 +50,21 @@ function statementOfEmptyComponent(): VariableDeclaration {
 }
 
 /**
+ * Checks if the declarator is a statement of the function "_createMdxContent" itself, which MDX writes;
+ * not in a function in it or in another function, which the user writes
+ */
+function isInCreateMdxContent(ancestors: Node[]): boolean {
+  const [, fn] = ancestors;
+
+  // Program > FunctionDeclaration > BlockStatement > VariableDeclaration
+  return (
+    ancestors.length === 4 &&
+    fn.type === "FunctionDeclaration" &&
+    fn.id.name === "_createMdxContent"
+  );
+}
+
+/**
  * It is a recma plugin which transforms the esAST / esTree.
  *
  * This recma plugin sets the default value `() => null` for the Components in case them missing or not provided.
@@ -68,6 +83,11 @@ function statementOfEmptyComponent(): VariableDeclaration {
  * converts it as the destructed properties (Components) having a default value
  *
  * const { Component1 = _EmptyComponent, Component2 = _EmptyComponent } = _components;
+ *
+ * if there is nothing but components in the document, the initiator is not "_components" but,
+ *
+ * const { Component1 } = props.components || ({});
+ * const { Component1 } = { ..._provideComponents(), ...props.components }; // with a provider
  *
  * [test]
  * if "undefined", all components pass the check
@@ -104,14 +124,19 @@ const plugin: Plugin<[TestFunction?], Program> = (test) => {
     });
 
     // adds default value for the components
-    visit(tree, (node) => {
+    visit(tree, (node, _, __, ancestors) => {
       if (node.type !== "VariableDeclarator") return CONTINUE;
 
-      // we are looking for the "_components" identifier as initiator
-      if ((node.init as Identifier)?.name !== "_components") return SKIP;
+      // we are looking for the "_components" identifier as initiator, or any other one that MDX writes
+      // if there is nothing but components in the document
+      if (
+        (node.init as Identifier)?.name !== "_components" &&
+        !isInCreateMdxContent(ancestors as Node[])
+      ) {
+        return SKIP;
+      }
 
       // we are looking for the "const {a, b} = _components" object pattern
-      /* istanbul ignore next */ // ignore because it is always "ObjectPattern"; keep for type narrowing
       if (node.id.type !== "ObjectPattern") return CONTINUE;
 
       node.id.properties.forEach((property) => {
